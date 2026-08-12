@@ -1,0 +1,420 @@
+# BrandLore Project Overview
+
+Welcome to **BrandLore**, a premium creative collaboration platform connecting visionary businesses (brands) with highly vetted freelancers and influencers. The platform includes a structured management layer, allowing dedicated **Managers** to supervise and moderate communications between creators and brands, manage post-deal deliverable workflows, and track project milestones.
+
+---
+
+## 🛠️ Tech Stack
+
+BrandLore is engineered using modern, production-ready web technologies and design systems:
+
+### Core Framework & Runtime
+*   **Framework**: [Next.js](https://nextjs.org/) (v16.2.2) using the **App Router**, React Server Components (RSC), and Server Actions on **React** (v19.2.4) & **React DOM** (v19.2.4).
+*   **Language**: [TypeScript](https://www.typescriptlang.org/) (v5.x) providing strict type checking and interface contracts across client and server layers.
+
+### Database & Authentication
+*   **Database**: [Supabase](https://supabase.com/) PostgreSQL database with Row Level Security (RLS) policies, triggers, stored procedures, and standard indexes.
+*   **SDK & Auth**: `@supabase/supabase-js` (v2.101.1) and `@supabase/ssr` (v0.10.0) for server/client session persistence and authentication.
+
+### Real-Time Messaging & Interception
+*   **Real-time Protocol**: [Ably Chat](https://ably.com/) (`ably` v2.21.0, `@ably/chat` v1.3.1) power real-time WebSocket channels for user messaging, active chat status, and manager queue notifications.
+*   **Interception Queue**: Intercepts user messages into a manager queue (`manager:queue`) before releasing them to sorted client channels (`[id1, id2].sort().join("_")::$chat`).
+
+### Storage Infrastructure
+*   **Storage Buckets**: Supabase Storage (`deliverables` bucket) for hosting project files, videos, images, and documents.
+*   **Security & Signed URLs**: Private bucket policy coupled with server-side signed URL generation (`src/lib/storage/signed-url.ts`) enforcing 10-minute temporary access tokens after verifying user permissions.
+
+### Moderation & Anti-Circumvention
+*   **Contact Filter**: Custom regex moderation module (`src/lib/moderation/contact-filter.ts`) to detect and flag external phone numbers, email addresses, social media handles, and circumvention keywords.
+
+### Styling, Components & UI Design
+*   **Styling**: [Tailwind CSS](https://tailwindcss.com/) (v4) with `@tailwindcss/postcss` and PostCSS.
+*   **Component Architecture**: Base UI (`@base-ui/react`), Shadcn UI (`shadcn` v4.8.3), Class Variance Authority (`class-variance-authority`), `clsx`, and `tailwind-merge`.
+*   **Iconography & Micro-Interactions**: [Lucide React](https://lucide.dev/) (v1.7.0) and [React Hot Toast](https://react-hot-toast.com/) for notifications.
+
+### Motion & Animations
+*   **Animations**: [GSAP (GreenSock Animation Platform)](https://gsap.com/) (v3.15.0) for hero section dynamic visual transitions and landing micro-animations.
+
+### Testing & QA Automation
+*   **Testing Suite**: [Jest](https://jestjs.io/) (v30.3.0) with `jest-environment-jsdom`, `@testing-library/react` (v16.3.2), `@testing-library/jest-dom` (v6.9.1), and `@testing-library/user-event` (v14.6.1).
+*   **Code Quality**: ESLint (v9) with `eslint-config-next` rules.
+
+---
+
+## 🏗️ Architecture & Database Design
+
+The relational database in Supabase underpins the platform's multi-role workflows across Brands, Freelancers, Influencers, and Managers.
+
+```mermaid
+erDiagram
+    users ||--|| profiles : "freelancer details"
+    users ||--|| influencer_profiles : "influencer details"
+    users ||--o{ projects : "owns"
+    users ||--o{ experiences : "has"
+    users ||--o{ messages : "sends/receives"
+    users ||--o{ influencer_enquiries : "books / is booked"
+    managers ||--o{ freelancer_managers : "supervises"
+    managers ||--o{ influencer_managers : "supervises"
+    users ||--o{ freelancer_managers : "is supervised"
+    users ||--o{ influencer_managers : "is supervised"
+    campaigns ||--o{ campaign_applications : "receives"
+    users ||--o{ campaign_applications : "submits"
+    campaign_applications ||--o{ milestones : "has milestones"
+    influencer_enquiries ||--o{ milestones : "has milestones"
+    milestones ||--o{ deliverables : "tracks deliverable"
+    deliverables ||--o{ deliverable_files : "contains files"
+    deliverables ||--o{ deliverable_comments : "has comments"
+    deliverables ||--o{ moderation_flags : "may flag"
+    messages ||--o{ moderation_flags : "may flag"
+```
+
+### Core Schema Tables
+
+1.  **`users`**: Core user record extending Supabase `auth.users`. Contains `id`, `full_name`, `avatar_url`, and `role` (`freelancer`, `business` / `brand`, `manager`, `influencer`).
+2.  **`profiles`**: Dedicated to freelancers. Contains `title`, `bio`, `skills` (text array), and `experience_years`.
+3.  **`influencer_profiles`**: Dedicated to influencers. Tracks reach and niche metrics: `bio`, `city`, `languages`, `niches`, `content_types`, `listed_price`, `avg_engagement_rate`, and live availability.
+4.  **`influencer_socials` & `influencer_collaborations`**: Tracks social channels (Instagram, YouTube, TikTok) with follower counts and portfolio logs.
+5.  **`influencer_enquiries`**: Campaign bookings by brands targeting influencers, tracking price details, platform fees, advance payments, and status (`pending`, `paid`, `active`, `completed`, `cancelled`).
+6.  **`campaigns` & `campaign_applications`**: Campaigns posted by brands with budgets, deadlines, and requirements. Talents submit applications with custom cover letters.
+7.  **`messages`**: Message logs between users with status filtering (`pending`, `forwarded`, `rejected`), `sender_role`, `behalf_of_id`, `original_content`, and `admin_note`.
+8.  **`managers`**: Houses metadata for manager user profiles.
+9.  **`freelancer_managers` & `influencer_managers`**: Junction mapping tables establishing supervisor relationships between managers and talents.
+10. **`milestones`**: Project stage checkpoints for deals (`campaign_application` or `influencer_enquiry`). Tracks `title`, `description`, `order_index`, `due_date`, and status (`pending`, `submitted`, `approved`).
+11. **`deliverables` & `deliverable_files`**: Work submissions associated with deal milestones. Tracks submission `version`, `status` (`submitted`, `changes_requested`, `approved`), `brand_feedback`, and attached files (`video`, `image`, `pdf`, `link`, `other`).
+12. **`deliverable_comments`**: Threaded feedback comments on deliverables between brands, talents, and managers.
+13. **`moderation_flags`**: Moderation audit records generated by contact-filtering rules for manual manager review.
+
+---
+
+## ⚡ Real-Time Chat & Manager Moderation Architecture
+
+BrandLore enforces a **Manager Interception Queue** where non-manager user communications are held for review, moderation, and optional text editing by assigned Managers before delivery to counter-parties.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Freelancer/Brand as User
+    participant API as Route API
+    participant Filter as Contact Filter Engine
+    participant DB as Supabase DB
+    actor Manager
+    participant Ably as Ably Channels
+    actor Recipient as Recipient User
+    
+    User->>API: Send message (/api/chat/messages/send)
+    API->>Filter: Scan for phone, email, external handles
+    alt Flagged Content
+        API->>DB: Insert message (status: "pending") & log moderation_flag
+    else Clean Content
+        API->>DB: Insert message (status: "pending")
+    end
+    API->>Ably: Publish event to "manager:queue"
+    Ably-->>Manager: Real-time UI notification on queue
+    Manager->>API: Approve / Edit / Forward (/api/chat/messages/forward)
+    API->>DB: Update message (status: "forwarded", save original_content if edited)
+    API->>Ably: Publish to room channel [id1, id2].sort().join("_")::$chat
+    Ably-->>Recipient: Approved message renders in Chat UI
+```
+
+### Key Workflow Features:
+*   **Pending Queue**: Messages sent via `POST /api/chat/messages/send` are inserted with `status: "pending"` and broadcast to `manager:queue`.
+*   **Moderation Panel**: Managers monitor live queues at `/manager/freelancer/[id]/chat/[brandId]` and `/manager/influencer/[id]/chat/[brandId]`.
+*   **Forwarding & Editing**: Managers can edit message text, add internal `admin_note` entries, and click **Forward** (`POST /api/chat/messages/forward`) or **Reject**.
+*   **Direct On-Behalf Replies**: Managers can reply directly to either party using `POST /api/chat/messages/reply`.
+
+---
+
+## 📦 Post-Deal Deliverables & Milestone Management
+
+BrandLore includes an end-to-end delivery pipeline allowing talent and brands to track campaign milestones, submit work files, and conduct formal review workflows.
+
+```mermaid
+stateDiagram-v2
+    [*] --> MilestoneCreated: Brand/Manager creates milestone
+    MilestoneCreated --> PendingSubmission: Milestone assigned to deal
+    PendingSubmission --> DeliverableSubmitted: Talent uploads work & links
+    DeliverableSubmitted --> UnderReview: Notification sent to Brand/Manager
+    UnderReview --> Approved: Brand approves deliverable
+    UnderReview --> RevisionsRequested: Brand requests changes with feedback
+    RevisionsRequested --> DeliverableSubmitted: Talent submits new version (v2, v3...)
+    Approved --> MilestoneCompleted: Milestone status updated to approved
+    MilestoneCompleted --> [*]
+```
+
+### Key Deliverable Features:
+1.  **Milestone Setup**: Brands and managers define milestone timelines and deliverables via `POST /api/deals/[dealType]/[dealId]/milestones`.
+2.  **Work Submission**: Talents submit deliverables via `POST /api/deliverables/submit` with attached files (images, videos, documents, or external demo links).
+3.  **Secure Storage**: Uploaded files are placed in the private Supabase `deliverables` bucket. Access is secured via `generateDeliverableSignedUrl` (`src/lib/storage/signed-url.ts`).
+4.  **Review Lifecycle**: Brands evaluate work in `DeliverableReviewPanel.tsx` and issue decisions (`approved`, `changes_requested`, `rejected`) via `PATCH /api/deliverables/[id]/review`.
+5.  **Threaded Feedback**: Deliverables feature a dedicated comment workspace (`src/app/api/deliverables/[id]/comments`) for revision discussions.
+
+---
+
+## 🔒 Security, RLS & Storage Policies
+
+BrandLore implements multi-tiered security to ensure data isolation:
+
+1.  **Row-Level Security (RLS)**:
+    *   **Messages & Chat**: Authenticated users can only view forwarded messages in rooms they participate in or supervise as a manager (`003_manager_security.sql`).
+    *   **Milestones & Deliverables**: Access policies limit visibility exclusively to the participating talent, brand owner, and assigned supervisor managers (`008_post_deal_delivery_workflow.sql`).
+    *   **Deliverable Comments**: Restricted to participants on the underlying deal (`009_deliverable_comments.sql`).
+2.  **Storage Security**:
+    *   The `deliverables` storage bucket is set to `public: false`.
+    *   Signed URLs expire automatically after 10 minutes (600 seconds).
+3.  **Anti-Circumvention Protection**:
+    *   Automated scan (`contact-filter.ts`) detects email formats, phone number patterns, external messaging keywords (WhatsApp, Telegram), and social handles.
+    *   Violations generate entries in `moderation_flags` for administrative audit.
+
+---
+
+## 🧭 End-to-End User Flow & Navigation
+
+```text
+               +-----------------------+
+               |  Landing Page ( / )   |
+               +-----------+-----------+
+                           |
+                           v
+               +-----------------------+
+               |   Login / Register    |
+               |      ( /login )       |
+               +-----------+-----------+
+                           |
+              [ Role-based Middleware ]
+                           |
+       +-------------------+-------------------+-------------------+
+       |                   |                   |                   |
+       v                   v                   v                   v
++--------------+    +--------------+    +--------------+    +--------------+
+| Brand Portal |    |  Freelancer  |    |  Influencer  |    |   Manager    |
+| /brand/      |    |  /profile/   |    | /influencer/ |    |   /manager/  |
++------+-------+    +------+-------+    +------+-------+    +------+-------+
+       |                   |                   |                   |
+       v                   v                   v                   v
++--------------+    +--------------+    +--------------+    +--------------+
+| Post/Browse  |    | Apply to     |    | Profile /    |    | Moderation   |
+| Campaigns    |    | Campaigns    |    | Enquiries    |    | Queue Hub    |
++------+-------+    +------+-------+    +------+-------+    +------+-------+
+       |                   |                   |                   |
+       +-------------------+---------+---------+-------------------+
+                                     |
+                                     v
+                        +-------------------------+
+                        | Real-Time Intercepted   |
+                        | Chat ( /messages/[id] ) |
+                        +------------+------------+
+                                     |
+                                     v
+                        +-------------------------+
+                        | Deliverable Workspace & |
+                        | Milestone Review Panel  |
+                        +-------------------------+
+```
+
+---
+
+## 📂 Directory & File Structure
+
+Below is the updated file structure of the **BrandLore** codebase:
+
+```text
+brandlore/
+├── .env.local                            # Environment variables (Supabase & Ably keys)
+├── .gitignore                            # Git ignore specifications
+├── assign_freelancers.js                 # Admin script to assign freelancers to managers
+├── check_managers_auth.js                # Auth verification utility for managers
+├── components.json                       # Shadcn UI configuration
+├── create_manager.js                     # Script to register new manager accounts
+├── eslint.config.mjs                     # ESLint configuration
+├── jest.config.js                        # Jest test framework settings
+├── jest.setup.js                         # Jest environment setup file
+├── next-env.d.ts                         # Next.js type declarations
+├── next.config.ts                        # Next.js compiler & domain configs
+├── package.json                          # Dependencies, scripts, and metadata
+├── postcss.config.mjs                    # PostCSS configuration for Tailwind CSS v4
+├── print_users.js                        # Script to inspect current users in DB
+├── project_info.txt                      # Detailed project documentation (this file)
+├── README.md                             # Platform setup and deployment documentation
+├── supabase_setup.sql                    # Initial SQL database schema definition
+├── tsconfig.json                         # TypeScript compiler configuration
+├── tsconfig.test.json                    # TypeScript test specs configuration
+├── public/                               # Static image and vector assets
+├── scripts/                              # System setup and verification scripts
+│   ├── apply-storage-setup.js            # Storage bucket RLS configuration script
+│   ├── check-deliverables-bucket.js       # Bucket status validation
+│   ├── check-live-buckets.js             # Live storage bucket check
+│   ├── check-users-constraint.js         # User schema constraint check
+│   ├── create-deliverables-bucket.js     # Deliverables bucket creator
+│   ├── create-milestone-attachments-table.js # Milestone attachment table provisioner
+│   ├── provision-deliverables-bucket-sql.js  # SQL-based storage bucket provisioner
+│   ├── test-ably-token-capabilities.js  # Ably real-time token permission tester
+│   ├── verify-db-state.js                # Schema and table verification script
+│   ├── verify-e2e-attachment.js          # End-to-end attachment workflow tester
+│   └── verify-fixes.js                   # System integrity check runner
+├── supabase_migrations/                  # SQL migration history
+│   ├── 002_deliverables.sql              # Deliverables & files schema
+│   ├── 003_manager_security.sql          # RLS policies for manager isolation
+│   ├── 004_pending_messages_trigger.sql  # Database triggers for message queuing
+│   ├── 005_remove_financial_fields.sql   # Schema cleanup for milestone deal model
+│   ├── 006_performance_indexes.sql       # Database query optimization indexes
+│   ├── 007_remove_remaining_financial_fields.sql # Final legacy field cleanup
+│   ├── 008_post_deal_delivery_workflow.sql # Milestones, moderation flags, storage RLS
+│   └── 009_deliverable_comments.sql      # Deliverables threaded commenting schema
+└── src/                                  # Main application source
+    ├── middleware.ts                     # Authentication & role-based routing middleware
+    ├── assets/                           # Design graphics and hero imagery
+    ├── components/                       # Reusable UI components
+    │   ├── ably-chat-provider.tsx        # Ably real-time context provider
+    │   ├── MessageButton.tsx            # Chat action trigger button
+    │   ├── navbar-toggle.tsx            # Responsive navigation menu toggle
+    │   ├── navbar.tsx                   # Global navigation bar
+    │   ├── notification-bell.tsx        # Real-time notifications dropdown
+    │   ├── sidebar-provider.tsx         # Sidebar state context provider
+    │   ├── sidebar.tsx                  # Global app navigation sidebar
+    │   ├── unread-badge.tsx             # Live unread message indicator
+    │   ├── deliverables/                # Deliverable & milestone components
+    │   │   ├── DeliverableReviewPanel.tsx # Brand/Manager review interface
+    │   │   ├── DeliverableSubmit.tsx      # Deliverable submission container
+    │   │   ├── DeliverableSubmitForm.tsx  # Deliverable file/link upload form
+    │   │   └── MilestoneTracker.tsx       # Milestone stage progress bar
+    │   ├── influencer/                  # Influencer UI components
+    │   │   └── EnquiryModal.tsx         # Influencer campaign booking modal
+    │   └── ui/                          # Design system components (Base UI / Shadcn)
+    │       ├── avatar.tsx
+    │       ├── badge.tsx
+    │       ├── brand-icons.tsx
+    │       ├── button.tsx
+    │       ├── card.tsx
+    │       ├── dialog.tsx
+    │       ├── input.tsx
+    │       ├── label.tsx
+    │       ├── select.tsx
+    │       ├── skeleton.tsx
+    │       ├── switch.tsx
+    │       └── textarea.tsx
+    ├── lib/                              # Shared logic and server helpers
+    │   ├── conversation.ts               # Conversation helper functions
+    │   ├── utils.ts                      # CSS class utility helper (`cn`)
+    │   ├── moderation/
+    │   │   └── contact-filter.ts         # Regex contact information filter
+    │   ├── storage/
+    │   │   └── signed-url.ts             # Signed URL generator for storage
+    │   └── supabase/
+    │       ├── client.ts                 # Browser Supabase client
+    │       └── server.ts                 # Server (RSC / Route) Supabase client
+    └── app/                              # Next.js App Router pages and API routes
+        ├── favicon.ico
+        ├── globals.css                   # Global styles & Tailwind CSS v4 imports
+        ├── layout.tsx                    # Root layout wrapper
+        ├── page.tsx                      # GSAP-animated landing home page
+        ├── auth/                         # Supabase OAuth and session handlers
+        │   ├── callback/route.ts         # Auth code exchange callback
+        │   └── signout/route.ts          # Signout session handler
+        ├── api/                          # Backend API Route Endpoints
+        │   ├── chat/
+        │   │   ├── auth/route.ts         # Ably auth token generator
+        │   │   └── messages/
+        │   │       ├── forward/route.ts  # Manager message forward/approval API
+        │   │       ├── reply/route.ts    # Manager direct reply API
+        │   │       └── send/route.ts     # Intercept message submission API
+        │   ├── deals/
+        │   │   └── [dealType]/[dealId]/milestones/route.ts # Milestone creation API
+        │   ├── deliverables/
+        │   │   ├── route.ts              # Global deliverables handler
+        │   │   ├── submit/route.ts       # Deliverable work submission API
+        │   │   ├── deal/[dealType]/[dealId]/route.ts # Deal deliverables getter API
+        │   │   └── [id]/
+        │   │       ├── route.ts          # Single deliverable details API
+        │   │       ├── comments/route.ts # Threaded deliverable comments API
+        │   │       └── review/route.ts   # Deliverable approval/revision API
+        │   └── webhooks/
+        │       └── messages/route.ts     # Webhook listener for real-time messages
+        ├── brand/                        # Brand portal views
+        │   ├── profile/
+        │   │   ├── edit/page.tsx         # Brand profile editor
+        │   │   └── page.tsx              # Brand profile view
+        │   └── campaigns/
+        │       ├── page.tsx              # Brand campaigns overview
+        │       ├── [id]/page.tsx         # Campaign applicant management view
+        │       └── _components/          # Campaign UI components
+        │           ├── applicant-card.tsx
+        │           ├── campaign-form.tsx
+        │           ├── invite-button.tsx
+        │           ├── invite-modal.tsx
+        │           └── share-button.tsx
+        ├── dashboard/
+        │   └── page.tsx                  # Role-based dispatch / redirect hub
+        ├── influencer/                   # Influencer portal views
+        │   ├── loading.tsx
+        │   ├── page.tsx                  # Influencer overview
+        │   ├── [id]/                     # Public influencer profile view
+        │   │   ├── loading.tsx
+        │   │   └── page.tsx
+        │   ├── dashboard/                # Main influencer campaign dashboard
+        │   │   ├── loading.tsx
+        │   │   └── page.tsx
+        │   └── profile/
+        │       ├── loading.tsx
+        │       ├── page.tsx
+        │       ├── edit/                 # Influencer profile editor
+        │       │   ├── edit-profile-form.tsx
+        │       │   ├── loading.tsx
+        │       │   └── page.tsx
+        │       └── _components/
+        │           └── availability-toggle.tsx
+        ├── login/
+        │   └── page.tsx                  # Role-based login and registration page
+        ├── manager/                      # Manager moderation portal views
+        │   ├── layout.tsx                # Manager portal shell layout
+        │   ├── dashboard/
+        │   │   ├── page.tsx              # Interception moderation queue
+        │   │   └── _components/
+        │   │       └── moderation-queue.tsx
+        │   ├── freelancer/[id]/
+        │   │   ├── page.tsx              # Freelancer oversight detail page
+        │   │   └── chat/[brandId]/       # Dual-pane chat moderation view
+        │   │       ├── page.tsx
+        │   │       └── _components/
+        │   │           └── manager-chat-client.tsx
+        │   ├── influencer/[id]/
+        │   │   ├── loading.tsx
+        │   │   ├── page.tsx              # Influencer oversight detail page
+        │   │   └── chat/[brandId]/       # Influencer chat moderation workspace
+        │   │       ├── loading.tsx
+        │   │       └── page.tsx
+        │   └── _components/
+        │       └── notification-listener.tsx
+        ├── messages/                     # Messaging hub for brands and talents
+        │   ├── layout.tsx
+        │   ├── page.tsx                  # Conversations inbox
+        │   ├── [id]/                     # Active messaging room
+        │   │   ├── chat-client.tsx       # Live chat client component
+        │   │   ├── page.tsx
+        │   │   └── deliverables/         # Deliverables workspace per room
+        │   │       ├── loading.tsx
+        │   │       └── page.tsx
+        │   └── _components/
+        │       └── inline-chat-panel.tsx # Chat interface panel
+        ├── profile/                      # Freelancer portal views
+        │   ├── page.tsx                  # Profile dispatcher
+        │   ├── edit/page.tsx             # Freelancer profile editor
+        │   └── [id]/                     # Public freelancer profile view
+        │       ├── loading.tsx
+        │       └── page.tsx
+        └── projects/
+            └── new/page.tsx              # Create project portfolio page
+```
+
+---
+
+## 🔑 Key Component & File Responsibilities
+
+*   **`src/middleware.ts`**: Global security middleware validating user role cookies and enforcing route protection for brand, influencer, freelancer, and manager spaces.
+*   **`src/lib/moderation/contact-filter.ts`**: Anti-circumvention moderation helper scanning text for contact info violations before delivering messages.
+*   **`src/lib/storage/signed-url.ts`**: Utility to issue 10-minute temporary signed URLs for private deliverables storage assets after validating DB permissions.
+*   **`src/app/api/deliverables/submit/route.ts`**: Submits deliverables for campaign applications and influencer enquiries, creating database entries and attaching files.
+*   **`src/app/api/deliverables/[id]/review/route.ts`**: Processes review decisions (approvals, change requests, rejections) and updates milestone statuses.
+*   **`src/components/deliverables/DeliverableReviewPanel.tsx`**: Renders submitted deliverables, version history, and interactive approval/revision controls for brands and managers.
+*   **`src/components/deliverables/MilestoneTracker.tsx`**: Displays visual timeline progress bar of deal milestones and status indicators.
+*   **`src/app/api/chat/messages/send/route.ts`**: Intercepts outgoing chat messages, stores them in Supabase as `pending`, and notifies manager queue via Ably.
+*   **`src/app/manager/freelancer/[id]/chat/[brandId]/_components/manager-chat-client.tsx`**: Manager dashboard enabling side-by-side message review, editing, direct replies, and message forwarding.
